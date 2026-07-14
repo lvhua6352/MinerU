@@ -26,8 +26,10 @@ def _add_numbering_definition(
     document: DocxDocument,
     num_id: int,
 ) -> None:
+    # 在内存文档中创建一套独立的十进制编号规则，不依赖任何外部 DOCX 文件。
     numbering = document.part.numbering_part.element
 
+    # 抽象编号定义：第 0 层从 1 开始，显示模板为“%1.”。
     abstract_num = OxmlElement("w:abstractNum")
     abstract_num.set(qn("w:abstractNumId"), str(num_id))
     _append_value(abstract_num, "w:multiLevelType", "multilevel")
@@ -39,6 +41,7 @@ def _add_numbering_definition(
     abstract_num.append(level)
     numbering.append(abstract_num)
 
+    # 创建编号实例，并将其关联到上面的抽象编号定义。
     num = OxmlElement("w:num")
     num.set(qn("w:numId"), str(num_id))
     _append_value(num, "w:abstractNumId", num_id)
@@ -54,14 +57,17 @@ def _add_numbered_heading(
     paragraph = document.add_paragraph(text)
     properties = paragraph._p.get_or_add_pPr()
 
+    # 编号层级设为 0，表示使用“%1.”这一第一级编号规则。
     num_properties = OxmlElement("w:numPr")
     _append_value(num_properties, "w:ilvl", 0)
     _append_value(num_properties, "w:numId", num_id)
     properties.append(num_properties)
+    # 大纲层级设为 1，对应内部二级标题，刻意与编号层级构造不同的维度。
     _append_value(properties, "w:outlineLvl", 1)
 
 
 def _analyze_document(document: DocxDocument) -> tuple[dict, list]:
+    # 文档只在内存中保存和解析，测试过程不读取磁盘上的 Word 文件。
     stream = BytesIO()
     document.save(stream)
     return office_docx_analyze(stream.getvalue())
@@ -86,44 +92,50 @@ def _middle_titles(middle_json: dict) -> list[dict]:
 
 
 def test_heading_number_uses_word_numbering_level_instead_of_outline_level() -> None:
+    # 使用无业务含义的虚拟标题构造最小可复现文档。
     document = Document()
     num_id = 42
+    virtual_titles = ["虚拟标题甲", "虚拟标题乙"]
     _add_numbering_definition(document, num_id)
     _add_numbered_heading(
         document,
-        "招标条件",
+        virtual_titles[0],
         num_id=num_id,
     )
     _add_numbered_heading(
         document,
-        "项目概况与招标范围",
+        virtual_titles[1],
         num_id=num_id,
     )
 
     middle_json, model_output = _analyze_document(document)
 
+    # 大纲层级仍应解析为二级标题，不能为了修正编号而改成一级标题。
     model_titles = _model_titles(model_output)
     assert [block["level"] for block in model_titles] == [2, 2]
+    # 编号应来自 Word 的第 0 层编号模板，而不是根据二级标题层级重新推算。
     assert [block["section_number"] for block in model_titles] == ["1.", "2."]
     assert [block["section_number"] for block in _middle_titles(middle_json)] == [
         "1.",
         "2.",
     ]
 
+    # 验证真实输出链路保留“二级标题 + 第一级编号”的组合。
     markdown = union_make(middle_json["pdf_info"], MakeMode.MM_MD, "")
-    assert "## 1. 招标条件" in markdown
-    assert "## 2. 项目概况与招标范围" in markdown
-    assert "1.1 招标条件" not in markdown
+    assert f"## 1. {virtual_titles[0]}" in markdown
+    assert f"## 2. {virtual_titles[1]}" in markdown
+    assert f"1.1 {virtual_titles[0]}" not in markdown
 
 
 def test_legacy_office_title_without_explicit_number_keeps_fallback() -> None:
+    # 构造没有显式 section_number 的旧格式输入，确认原有回退逻辑仍然可用。
     middle_json = result_to_middle_json(
         [[
             {
                 "type": BlockType.TITLE,
                 "level": 2,
                 "is_numbered_style": True,
-                "content": "Legacy heading",
+                "content": "虚拟兼容标题",
             }
         ]],
         None,
