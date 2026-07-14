@@ -1486,11 +1486,6 @@ class DocxConverter:
             self._close_active_list()
 
         if p_style_id in ["Title"]:
-            is_numbered_style = (
-                numid is not None
-                and ilevel is not None
-                and self._is_numbered_list(numid, ilevel)
-            )
             # 构建包含公式和超链接的文本
             content_text = self._build_text_with_equations_and_hyperlinks(
                 paragraph_elements, text, equations
@@ -1499,13 +1494,9 @@ class DocxConverter:
                 title_block = {
                     "type": BlockType.TITLE,
                     "level": 1,
-                    "is_numbered_style": is_numbered_style,
+                    "is_numbered_style": False,
                     "content": content_text,
                 }
-                if is_numbered_style:
-                    section_number = self._build_numbering_label(numid, ilevel)
-                    if section_number:
-                        title_block["section_number"] = section_number
                 if paragraph_anchor:
                     title_block["anchor"] = paragraph_anchor
                 self.cur_page.append(title_block)
