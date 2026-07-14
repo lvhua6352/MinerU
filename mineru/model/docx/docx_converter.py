@@ -1459,6 +1459,10 @@ class DocxConverter:
                         "is_numbered_style": is_numbered,
                         "content": content_text,
                     }
+                    if is_numbered:
+                        section_number = self._build_numbering_label(numid, ilevel)
+                        if section_number:
+                            title_block["section_number"] = section_number
                     if paragraph_anchor:
                         title_block["anchor"] = paragraph_anchor
                     self.cur_page.append(title_block)
@@ -1482,6 +1486,11 @@ class DocxConverter:
             self._close_active_list()
 
         if p_style_id in ["Title"]:
+            is_numbered_style = (
+                numid is not None
+                and ilevel is not None
+                and self._is_numbered_list(numid, ilevel)
+            )
             # 构建包含公式和超链接的文本
             content_text = self._build_text_with_equations_and_hyperlinks(
                 paragraph_elements, text, equations
@@ -1490,9 +1499,13 @@ class DocxConverter:
                 title_block = {
                     "type": BlockType.TITLE,
                     "level": 1,
-                    "is_numbered_style": False,
+                    "is_numbered_style": is_numbered_style,
                     "content": content_text,
                 }
+                if is_numbered_style:
+                    section_number = self._build_numbering_label(numid, ilevel)
+                    if section_number:
+                        title_block["section_number"] = section_number
                 if paragraph_anchor:
                     title_block["anchor"] = paragraph_anchor
                 self.cur_page.append(title_block)
@@ -1514,6 +1527,10 @@ class DocxConverter:
                     "is_numbered_style": is_numbered_style,
                     "content": content_text,
                 }
+                if is_numbered_style:
+                    section_number = self._build_numbering_label(numid, ilevel)
+                    if section_number:
+                        h_block["section_number"] = section_number
                 if paragraph_anchor:
                     h_block["anchor"] = paragraph_anchor
                 self.cur_page.append(h_block)
@@ -2375,12 +2392,23 @@ class DocxConverter:
         }
         lvl_element: Optional[BaseOxmlElement] = None
 
-        abstract_num_element = self._get_abstract_numbering_element(numId)
-        if numbering_root is not None and abstract_num_element is not None:
-            lvl_xpath = f".//w:lvl[@w:ilvl='{ilvl}']"
-            lvl_element = abstract_num_element.find(
-                lvl_xpath, namespaces=namespaces
-            )
+        if numbering_root is not None:
+            num_element = self._get_numbering_num_element(numId)
+            if num_element is not None:
+                override = num_element.find(
+                    f"w:lvlOverride[@w:ilvl='{ilvl}']",
+                    namespaces=namespaces,
+                )
+                if override is not None:
+                    lvl_element = override.find("w:lvl", namespaces=namespaces)
+
+            if lvl_element is None:
+                abstract_num_element = self._get_abstract_numbering_element(numId)
+                if abstract_num_element is not None:
+                    lvl_xpath = f".//w:lvl[@w:ilvl='{ilvl}']"
+                    lvl_element = abstract_num_element.find(
+                        lvl_xpath, namespaces=namespaces
+                    )
 
         self._numbering_level_cache[cache_key] = lvl_element
         return lvl_element
@@ -2436,6 +2464,117 @@ class DocxConverter:
                 self.list_counters.pop(key, None)
 
         return current_number
+
+    @staticmethod
+    def _format_roman_number(value: int) -> str:
+        """Format a positive integer using the conventional Word Roman style."""
+        if value <= 0:
+            return str(value)
+
+        numerals = (
+            (1000, "M"),
+            (900, "CM"),
+            (500, "D"),
+            (400, "CD"),
+            (100, "C"),
+            (90, "XC"),
+            (50, "L"),
+            (40, "XL"),
+            (10, "X"),
+            (9, "IX"),
+            (5, "V"),
+            (4, "IV"),
+            (1, "I"),
+        )
+        result = []
+        remainder = value
+        for number, numeral in numerals:
+            count, remainder = divmod(remainder, number)
+            if count:
+                result.append(numeral * count)
+        return "".join(result)
+
+    @staticmethod
+    def _format_letter_number(value: int) -> str:
+        """Format a positive integer as Word's a..z, aa..az sequence."""
+        if value <= 0:
+            return str(value)
+
+        letters = []
+        remainder = value
+        while remainder:
+            remainder, index = divmod(remainder - 1, 26)
+            letters.append(chr(ord("A") + index))
+        return "".join(reversed(letters))
+
+    def _format_numbering_counter(
+        self,
+        numId: int,
+        ilvl: int,
+        value: int,
+        *,
+        force_decimal: bool = False,
+    ) -> str:
+        """Format one numbering counter according to its Word numFmt."""
+        if force_decimal:
+            return str(value)
+
+        namespaces = {
+            "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        }
+        lvl_element = self._get_numbering_level_definition(numId, ilvl)
+        num_fmt_element = (
+            lvl_element.find("w:numFmt", namespaces=namespaces)
+            if lvl_element is not None
+            else None
+        )
+        num_fmt = num_fmt_element.get(self.XML_KEY) if num_fmt_element is not None else "decimal"
+
+        if num_fmt == "decimalZero":
+            return f"{value:02d}"
+        if num_fmt in {"lowerRoman", "upperRoman"}:
+            result = self._format_roman_number(value)
+            return result.lower() if num_fmt == "lowerRoman" else result
+        if num_fmt in {"lowerLetter", "upperLetter"}:
+            result = self._format_letter_number(value)
+            return result.lower() if num_fmt == "lowerLetter" else result
+        return str(value)
+
+    def _build_numbering_label(self, numId: int, ilvl: int) -> Optional[str]:
+        """Advance a Word list counter and render the level's exact lvlText label."""
+        current_number = self._advance_list_counter(numId, ilvl)
+        lvl_element = self._get_numbering_level_definition(numId, ilvl)
+        if lvl_element is None:
+            return str(current_number)
+
+        namespaces = {
+            "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        }
+        lvl_text_element = lvl_element.find("w:lvlText", namespaces=namespaces)
+        if lvl_text_element is None:
+            return str(current_number)
+
+        template = lvl_text_element.get(self.XML_KEY)
+        if not template:
+            return None
+
+        force_decimal = lvl_element.find("w:isLgl", namespaces=namespaces) is not None
+
+        def replace_counter(match: re.Match) -> str:
+            referenced_level = int(match.group(1)) - 1
+            counter_key = (numId, referenced_level)
+            if counter_key not in self.list_counters:
+                self.list_counters[counter_key] = self._get_numbering_level_start(
+                    numId, referenced_level
+                )
+            return self._format_numbering_counter(
+                numId,
+                referenced_level,
+                self.list_counters[counter_key],
+                force_decimal=force_decimal,
+            )
+
+        return re.sub(r"%([1-9])", replace_counter, template).strip()
 
     def _is_numbered_list(self, numId: int, ilvl: int) -> bool:
         """
